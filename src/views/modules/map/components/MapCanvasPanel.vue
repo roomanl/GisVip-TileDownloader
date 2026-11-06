@@ -25,8 +25,6 @@ const containerRef = ref<HTMLDivElement>();
 const olMap = shallowRef<OlMap | null>(null);
 /** 边界绘制类依附 OlMap 实例，随地图一起创建/销毁，不参与渲染故不用 ref */
 let boundaryDrawer: RegionBoundaryDrawer | null = null;
-/** 区域面积文本：仅本栏标题栏展示，随边界绘制/清除同步 */
-const boundaryAreaText = ref<string | null>(null);
 /** 工具栏状态：经纬网格显隐、是否处于矩形范围绘制模式（受控下发给 MapToolbar） */
 const gridActive = ref(false);
 const drawActive = ref(false);
@@ -54,7 +52,7 @@ async function renderRegionBoundary() {
     const result = await boundaryDrawer.drawByAdcode(region.adcode);
     if (!result) return;
     mapStore.downloadExtent = result.extentText;
-    boundaryAreaText.value = result.areaText;
+    mapStore.downloadAreaText = result.areaText;
   } catch (err) {
     console.error(err);
     toast.error(`绘制「${region.name}」边界失败`);
@@ -66,7 +64,7 @@ async function renderRegionBoundary() {
 /** 清空边界相关的回填值（下载范围恢复默认值） */
 function resetBoundaryResult() {
   mapStore.downloadExtent = DOWNLOAD_CONFIG_DEFAULTS.extent;
-  boundaryAreaText.value = null;
+  mapStore.downloadAreaText = "";
 }
 
 /** 工具栏：切换经纬网格显隐 */
@@ -100,7 +98,7 @@ function onDraw() {
     drawActive.value = false;
     mapStore.downloadExtent = result.extentText;
     mapStore.downloadAreaName = "自定义区域";
-    boundaryAreaText.value = result.areaText;
+    mapStore.downloadAreaText = result.areaText;
   });
 }
 
@@ -196,11 +194,11 @@ onBeforeUnmount(() => {
       </template>
 
       <!-- 区域面积：边界绘制完成后显示 -->
-      <template v-if="boundaryAreaText">
+      <template v-if="mapStore.downloadAreaText">
         <div class="h-4 w-px shrink-0 bg-border" />
         <VectorSquare class="size-4 shrink-0 text-muted-foreground" />
         <span class="truncate text-sm font-medium text-foreground">
-          {{ boundaryAreaText }}
+          {{ mapStore.downloadAreaText }}
         </span>
       </template>
     </div>

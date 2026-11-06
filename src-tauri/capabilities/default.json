@@ -19,6 +19,10 @@
     "core:window:allow-outer-size",
     "core:window:allow-show",
     "core:window:allow-unminimize",
-    "core:window:allow-set-focus"
+    "core:window:allow-set-focus",
+    "fs:default",
+    "shell:default",
+    "sql:default",
+    "sql:allow-execute"
   ]
 }

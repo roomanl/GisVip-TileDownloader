@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import { toast } from "vue-sonner";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Plus } from "lucide-vue-next";
@@ -10,9 +11,20 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { DOWNLOAD_DEFAULT_SUBDIR, DOWNLOAD_LEVEL_RANGE, TILE_FORMATS } from "@/config";
-import { useMapStore } from "@/stores/map";
+import { useMapStore, type DownloadTask } from "@/stores/map";
 import { useSettingsStore } from "@/stores/settings";
+import { useDownloadStore } from "@/stores/download";
 
 /**
  * 左栏「下载配置」Tab：区域名称 / 下载范围 / 下载层级 / 源坐标系 / 瓦片数量 / 瓦片格式 / 下载路径。
@@ -22,6 +34,7 @@ import { useSettingsStore } from "@/stores/settings";
  */
 const map = useMapStore();
 const settings = useSettingsStore();
+const download = useDownloadStore();
 
 /** 打开系统目录选择器，选定后立即持久化下载路径（系统设置页同步生效） */
 async function pickDownloadPath() {
@@ -44,14 +57,58 @@ async function pickDownloadPath() {
   }
 }
 
-/** 添加下载任务：校验各配置项，不通过则逐项提示 */
-function addDownloadTask() {
+/** 重名冲突确认弹窗：open 受控；pendingTask 暂存待写入快照；conflict 承载新旧目录名文案 */
+const conflictOpen = ref(false);
+const pendingTask = ref<DownloadTask | null>(null);
+const conflict = ref<{ oldName: string; newName: string } | null>(null);
+
+/** 实际写入 SQLite：overrideName 为冲突确认后带时间戳的新名，未传则由 store 按命名规则生成 */
+async function submitTask(task: DownloadTask, overrideName?: string) {
+  try {
+    const created = await download.createFromSnapshot(task, overrideName);
+    const suffix = created.label ? "（含注记任务）" : "";
+    toast.success(`已添加下载任务：${created.base.name}${suffix}`);
+  } catch (err) {
+    console.error("写入下载任务失败:", err);
+    toast.error("写入下载任务失败，详见控制台日志");
+  }
+}
+
+/**
+ * 添加下载任务：校验通过后先按命名规则算出目标目录名，
+ * 若与已有任务重名则弹窗确认「改用带时间戳的新目录」，用户确认后再写入（勾选注记时同时插入注记任务）。
+ */
+async function addDownloadTask() {
   const { ok, errors, task } = map.addDownloadTask();
   if (!ok || !task) {
     toast.warning(errors.join("；"));
     return;
   }
-  toast.success(`已添加下载任务：${task.areaName}（${task.levelMin}-${task.levelMax} 级）`);
+  await download.init();
+  const baseName = download.composeBaseName(task);
+  if (download.isNameTaken(baseName)) {
+    pendingTask.value = task;
+    conflict.value = { oldName: baseName, newName: download.withTimestampSuffix(baseName) };
+    conflictOpen.value = true;
+    return;
+  }
+  await submitTask(task);
+}
+
+/** 冲突弹窗「继续下载」：用带时间戳的新名写入 */
+async function confirmConflict() {
+  const task = pendingTask.value;
+  const info = conflict.value;
+  conflictOpen.value = false;
+  if (task && info) await submitTask(task, info.newName);
+  pendingTask.value = null;
+  conflict.value = null;
+}
+
+/** 冲突弹窗「取消」：丢弃待写入快照，提示可修改区域名称后重试 */
+function cancelConflict() {
+  pendingTask.value = null;
+  conflict.value = null;
 }
 </script>
 
@@ -163,5 +220,21 @@ function addDownloadTask() {
       <Plus />
       添加下载任务
     </Button>
+
+    <!-- 重名冲突确认：下载目录已存在时，提示改用带时间戳的新目录，取消则可修改区域名称后重试 -->
+    <AlertDialog v-model:open="conflictOpen">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>下载目录已存在</AlertDialogTitle>
+          <AlertDialogDescription v-if="conflict">
+            下载目录：【{{ conflict.oldName }}】已存在，将下载到新目录：【{{ conflict.newName }}】，是否继续下载？您也可以修改【区域名称】后再添加任务
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel @click="cancelConflict">取消</AlertDialogCancel>
+          <AlertDialogAction @click="confirmConflict">继续下载</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>
 </template>

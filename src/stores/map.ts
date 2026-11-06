@@ -32,13 +32,15 @@ function regionTitleOf(r: RegionSelection) {
     return r.parentName ? `${r.parentName}-${r.name}` : r.name;
 }
 
-/** 已添加的下载任务（内存保存，下载引擎待实现） */
+/** 已添加的下载任务（内存保存，交给下载管理页写入 SQLite 并派发 runner） */
 export interface DownloadTask {
     id: string;
     /** 下载区域名称 */
     areaName: string;
     /** 下载范围（坐标串） */
     extent: string;
+    /** 下载面积（已格式化文本，未绘制时为空） */
+    areaText: string;
     levelMin: number;
     levelMax: number;
     /** 源坐标系（取自选中图层） */
@@ -49,6 +51,8 @@ export interface DownloadTask {
     outputPath: string;
     sourceLayerId: string;
     sourceLayerTitle: string;
+    /** 选中图层完整配置（含 url/subdomain/mapType/labelLayer） */
+    layer: MapLayer;
     /** 是否添加后自动开始下载（取自系统设置） */
     autoStart: boolean;
     /** 是否同时下载注记图层（仅当选中图层含注记层时可为 true） */
@@ -117,8 +121,9 @@ export const useMapStore = defineStore("map", () => {
     function clearRegion() {
         selectedRegion.value = null;
         downloadAreaName.value = DOWNLOAD_CONFIG_DEFAULTS.areaName;
-        // 区域已取消，由边界绘制回填的下载范围同时清空
+        // 区域已取消，由边界绘制回填的下载范围与面积同时清空
         downloadExtent.value = DOWNLOAD_CONFIG_DEFAULTS.extent;
+        downloadAreaText.value = "";
     }
 
     function clearSelection() {
@@ -165,6 +170,8 @@ export const useMapStore = defineStore("map", () => {
     /** 选中图层是否含注记图层，决定「同时下载注记」配置项是否展示 */
     const hasLabelLayer = computed(() => !!selectedLayer.value?.labelLayer);
 
+    /** 下载面积文本（由边界绘制/矩形绘制回填，仅用于下载任务的详情展示） */
+    const downloadAreaText = ref("");
     /** 已添加的下载任务列表（内存，最新的在前） */
     const downloadTasks = ref<DownloadTask[]>([]);
 
@@ -195,6 +202,7 @@ export const useMapStore = defineStore("map", () => {
             id: `${layer.id}-${Date.now()}`,
             areaName: downloadAreaName.value.trim(),
             extent: downloadExtent.value.trim(),
+            areaText: downloadAreaText.value.trim(),
             levelMin: downloadLevelMin.value,
             levelMax: downloadLevelMax.value,
             projection: sourceProjection.value,
@@ -203,6 +211,7 @@ export const useMapStore = defineStore("map", () => {
             outputPath: settings.effectiveDownloadPath,
             sourceLayerId: layer.id,
             sourceLayerTitle: selectedLayerTitle.value ?? layer.label,
+            layer,
             autoStart: settings.autoDownload,
             // 仅当图层含注记层且勾选时才下载注记
             withDownloadLabel: hasLabelLayer.value && downloadWithLabel.value,
@@ -232,6 +241,7 @@ export const useMapStore = defineStore("map", () => {
         downloadWithLabel,
         hasLabelLayer,
         sourceProjection,
+        downloadAreaText,
         recalculateTileCount,
         downloadTasks,
         validateDownloadConfig,

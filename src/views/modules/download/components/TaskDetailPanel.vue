@@ -24,10 +24,16 @@ import {
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { TASK_STATUS_META, isCompletedTask, type DownloadTaskItem } from "../mock";
+import {
+  isCompletedTask,
+  progressPercent,
+  statusText,
+  TASK_STATUS_META,
+  type DownloadTaskRow,
+} from "@/lib/map/download/types";
 
 const props = defineProps<{
-  task: DownloadTaskItem | null;
+  task: DownloadTaskRow | null;
 }>();
 
 const emit = defineEmits<{
@@ -40,13 +46,20 @@ const emit = defineEmits<{
 
 /** 已完成任务只展示通用信息 + 完成态操作；进行中任务额外展示下载进度块 */
 const done = computed(() => (props.task ? isCompletedTask(props.task) : false));
+const percent = computed(() => (props.task ? progressPercent(props.task) : 0));
+const stateText = computed(() => (props.task ? statusText(props.task) : ""));
+const remaining = computed(() => {
+  const t = props.task;
+  if (!t) return 0;
+  return Math.max(0, t.tileCount - t.successCount - t.failCount);
+});
 
 /** 创建时间（详情头部副标题用绝对时间，列表用相对时间） */
 const createdText = computed(() =>
   props.task ? dayjs(props.task.createdAt).format("YYYY-MM-DD HH:mm") : "",
 );
 
-/** 下载中状态：进度条高亮脉冲（其余进行中状态用静态进度） */
+/** 下载中状态：进度条 & 状态徽章脉冲 */
 const isDownloading = computed(() => props.task?.status === "downloading");
 
 /** 通用详情项：扁平字段瓦片网格（不再分组） */
@@ -56,7 +69,7 @@ const commonFields = computed(() => {
   return [
     { label: "地图源", value: t.mapSource, icon: Layers },
     { label: "下载区域", value: t.region, icon: MapPin },
-    { label: "下载面积", value: t.area, icon: Ruler },
+    { label: "下载面积", value: t.area || "—", icon: Ruler },
     { label: "下载层级", value: t.levels, icon: ZoomIn },
     { label: "源坐标系", value: t.projection, icon: Globe },
     { label: "瓦片注记", value: t.annotation, icon: Tags },
@@ -80,11 +93,21 @@ const statTiles = computed(() => {
   const t = props.task;
   if (!t) return [];
   return [
-    { label: "总瓦片数", value: t.totalTiles.toLocaleString(), icon: Layers, class: "text-foreground" },
+    { label: "总瓦片数", value: t.tileCount.toLocaleString(), icon: Layers, class: "text-foreground" },
     { label: "下载成功", value: t.successCount.toLocaleString(), icon: CheckCircle2, class: "text-emerald-600 dark:text-emerald-400" },
     { label: "失败数", value: t.failCount.toLocaleString(), icon: XCircle, class: t.failCount > 0 ? "text-destructive" : "text-muted-foreground" },
   ];
 });
+
+/** 按钮禁用逻辑：
+ *  开始下载：downloading/completed 时禁用（重跑失败项由 store.start 内部处理，UI 只关心当前态）
+ *  暂停任务：非 downloading 时禁用（未跑或已完成都不能暂停）
+ */
+const startDisabled = computed(() => {
+  const s = props.task?.status;
+  return s === "downloading" || s === "completed";
+});
+const pauseDisabled = computed(() => props.task?.status !== "downloading");
 </script>
 
 <template>
@@ -134,12 +157,14 @@ const statTiles = computed(() => {
             <div class="space-y-2">
               <div class="flex items-end justify-between">
                 <span class="text-sm text-muted-foreground">下载进度</span>
-                <span class="text-2xl font-semibold tabular-nums leading-none">{{ task.progressPercent }}<span class="text-base">%</span></span>
+                <span class="text-2xl font-semibold tabular-nums leading-none">
+                  {{ percent }}<span class="text-base">%</span>
+                </span>
               </div>
-              <Progress :model-value="task.progressPercent" class="h-2.5" />
+              <Progress :model-value="percent" class="h-2.5" />
               <div class="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{{ task.statusText }}</span>
-                <span class="tabular-nums">剩余 {{ (task.totalTiles - task.successCount - task.failCount).toLocaleString() }} 张</span>
+                <span>{{ stateText }}</span>
+                <span class="tabular-nums">剩余 {{ remaining.toLocaleString() }} 张</span>
               </div>
             </div>
             <div class="grid grid-cols-3 gap-2.5">
@@ -170,7 +195,7 @@ const statTiles = computed(() => {
             <div>
               <p class="text-sm font-semibold text-emerald-700 dark:text-emerald-400">下载完成</p>
               <p class="mt-0.5 text-xs text-muted-foreground">
-                共 {{ task.totalTiles.toLocaleString() }} 张瓦片，成功 {{ task.successCount.toLocaleString() }} 张
+                共 {{ task.tileCount.toLocaleString() }} 张瓦片，成功 {{ task.successCount.toLocaleString() }} 张
               </p>
             </div>
           </section>
@@ -217,10 +242,10 @@ const statTiles = computed(() => {
       <div class="flex shrink-0 items-center gap-2 border-t bg-muted/30 px-5 py-3">
         <!-- 未下载完成 -->
         <template v-if="!done">
-          <Button size="sm" @click="emit('start', task.id)">
+          <Button size="sm" :disabled="startDisabled" @click="emit('start', task.id)">
             <Play />开始下载
           </Button>
-          <Button size="sm" variant="outline" @click="emit('pause', task.id)">
+          <Button size="sm" variant="outline" :disabled="pauseDisabled" @click="emit('pause', task.id)">
             <Pause />暂停任务
           </Button>
           <Button

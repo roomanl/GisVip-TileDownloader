@@ -7,12 +7,16 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { isCompletedTask, TASK_STATUS_META, type DownloadTaskItem } from "../mock";
+import {
+    isCompletedTask,
+    TASK_STATUS_META,
+    type DownloadTaskRow,
+} from "@/lib/map/download/types";
 
 dayjs.extend(relativeTime);
 
 const props = defineProps<{
-  tasks: DownloadTaskItem[];
+  tasks: DownloadTaskRow[];
   selectedId: string | null;
 }>();
 
@@ -35,7 +39,7 @@ function fromNow(ts: number): string {
 
 <template>
   <div
-    class="flex h-full min-h-0 w-70 shrink-0 flex-col overflow-hidden rounded-lg border bg-card text-card-foreground"
+    class="flex h-full min-h-0 w-[320px] shrink-0 flex-col overflow-hidden rounded-lg border bg-card text-card-foreground"
   >
     <Tabs v-model="activeTab" class="min-h-0 flex-1">
       <TabsList class="h-11 w-full shrink-0 justify-start rounded-none border-b bg-muted/50 p-1">

@@ -1,0 +1,225 @@
+import { fetch } from "@tauri-apps/plugin-http";
+import { exists, mkdir, remove as removeFile, writeFile } from "@tauri-apps/plugin-fs";
+import { join } from "@tauri-apps/api/path";
+import { isBdMap, longlat2bdtile, longlat2tile, replaceSubdomain } from "@/lib/map/utils/Utils";
+import { scanExistingTiles } from "./BatchProcessor";
+import { randomUserAgent } from "./ua";
+import type { DownloadTaskRow, TaskStatus } from "./types";
+
+/** 单个瓦片下载任务（内存队列元素，避免闭包内多次解析） */
+interface TileJob { x: number; y: number; z: number; }
+
+/** Runner 对外的回调集合：由 store 层注入，负责写 SQLite + 更新响应式状态 */
+export interface TaskRunnerCallbacks {
+    /** 每次成功/失败都会调用；store 层做去抖后批量落盘 */
+    onProgress: (success: number, fail: number) => void;
+    /** 状态迁移（downloading/paused/completed/failed）*/
+    onStatus: (status: TaskStatus) => void;
+    /** 引擎终止的可选原因文案（供 toast 展示，例如"扫描失败"或"重试次数已达上限"）*/
+    onError?: (reason: string) => void;
+}
+
+/** Runner 启动参数：并发数与重试次数由系统设置传入 */
+export interface TaskRunnerOptions {
+    concurrency: number;
+    maxRetry: number;
+    /** 天地图密钥：仅 mapType==='tdt' 时拼接到 URL 尾部 tk= */
+    tiandituKey: string;
+    callbacks: TaskRunnerCallbacks;
+}
+
+/**
+ * 单任务瓦片下载引擎。
+ * 从旧 DownloadTiles 迁移，去掉 element-plus/其它项目的 store 依赖，
+ * 只保留：扫描已存 → 生成队列 → 并发下载 → 失败重试 → 状态回调。
+ * 一个 TaskRunner 实例只服务一条任务行；重复 start() 幂等，pause() 后 resume() 继续跑。
+ */
+export class TaskRunner {
+    private successCount: number;
+    private failCount: number;
+    private queue: TileJob[] = [];
+    private active = 0;
+    private stopped = false;
+    private started = false;
+    private finished = false;
+    private processedKeys = new Set<string>();
+    private retryBuffer: TileJob[] = [];
+    private retryRound = 0;
+
+    constructor(
+        private readonly row: DownloadTaskRow,
+        private readonly opts: TaskRunnerOptions,
+    ) {
+        this.successCount = row.successCount;
+        this.failCount = row.failCount;
+    }
+
+    /** 启动任务：首次调用做扫描与建队；结束后再次调用视作「重跑失败项」*/
+    async start(): Promise<void> {
+        if (this.active > 0 || (this.started && !this.finished)) return;
+        this.stopped = false;
+        try {
+            if (!this.started) {
+                await this.scanExisting();
+                this.buildQueue();
+                this.started = true;
+            } else {
+                // 已完成一次后再次启动 → 重跑失败的瓦片
+                this.queue = [...this.retryBuffer];
+                this.retryBuffer = [];
+                this.failCount = 0;
+                this.finished = false;
+            }
+            this.opts.callbacks.onStatus("downloading");
+            if (this.queue.length === 0 && this.active === 0) {
+                this.finishSuccessfully();
+                return;
+            }
+            this.pump();
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            this.opts.callbacks.onError?.(`任务启动失败：${reason}`);
+            this.opts.callbacks.onStatus("failed");
+            this.finished = true;
+        }
+    }
+
+    /** 暂停：停止派发新任务；进行中的请求跑完后自然归零 */
+    pause(): void {
+        this.stopped = true;
+        this.opts.callbacks.onStatus("paused");
+    }
+
+    /** 恢复：若引擎已跑完则从头重跑；否则继续派发队列中未完成的瓦片 */
+    resume(): void {
+        if (!this.started || this.finished) { void this.start(); return; }
+        this.stopped = false;
+        this.opts.callbacks.onStatus("downloading");
+        this.pump();
+    }
+
+    // ============ 内部实现 ============
+
+    /** 扫描已下载瓦片：填充 processedKeys，把 successCount 抬高到扫描命中数 */
+    private async scanExisting(): Promise<void> {
+        const keys = new Set<string>();
+        await scanExistingTiles(this.row.outputPath, this.row.tileFormat, (k) => keys.add(k));
+        this.processedKeys = keys;
+        this.successCount = keys.size;
+        this.opts.callbacks.onProgress(this.successCount, this.failCount);
+    }
+
+    /** 依据层级与坐标范围生成瓦片下载队列，跳过 processedKeys 中的项 */
+    private buildQueue(): void {
+        const [minZoom, maxZoom] = this.row.levels.split("-").map(Number);
+        const [minLng, minLat, maxLng, maxLat] = this.row.extent.split(",").map(Number);
+        if (![minZoom, maxZoom, minLng, minLat, maxLng, maxLat].every(Number.isFinite)) {
+            throw new Error("层级或坐标范围解析失败");
+        }
+        const toTile = isBdMap(this.row.mapType) ? longlat2bdtile : longlat2tile;
+        for (let z = minZoom; z <= maxZoom; z++) {
+            const tl = toTile(minLng, maxLat, z);
+            const br = toTile(maxLng, minLat, z);
+            const startX = Math.min(tl.x, br.x);
+            const endX = Math.max(tl.x, br.x);
+            const startY = Math.min(tl.y, br.y);
+            const endY = Math.max(tl.y, br.y);
+            for (let x = startX; x <= endX; x++) {
+                for (let y = startY; y <= endY; y++) {
+                    if (this.processedKeys.has(`${z},${x},${y}`)) continue;
+                    this.queue.push({ x, y, z });
+                }
+            }
+        }
+        // 扫描集合用完即释放，避免大任务常驻内存
+        this.processedKeys = new Set();
+    }
+
+    /** 并发调度：只要还有空闲槽位就派发一个队列头部任务 */
+    private pump(): void {
+        while (!this.stopped && this.active < this.opts.concurrency && this.queue.length > 0) {
+            const job = this.queue.shift()!;
+            this.active++;
+            void this.downloadOne(job).finally(() => {
+                this.active--;
+                this.pump();
+            });
+        }
+        if (this.active === 0 && this.queue.length === 0 && !this.finished && !this.stopped) {
+            void this.afterWave();
+        }
+    }
+
+    /** 单张瓦片下载：URL 生成 → 目录检查 → HTTP GET → 落盘；失败则记入重试缓冲区 */
+    private async downloadOne(job: TileJob): Promise<void> {
+        if (this.stopped) return;
+        const { x, y, z } = job;
+        const url = this.buildTileUrl(x, y, z);
+        const saveDir = await join(this.row.outputPath, String(z), String(x));
+        const savePath = await join(saveDir, `${y}.${this.row.tileFormat}`);
+        try {
+            if (!await exists(saveDir)) await mkdir(saveDir, { recursive: true });
+            const resp = await fetch(url, {
+                method: "GET",
+                headers: { "User-Agent": randomUserAgent() },
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+            const bytes = await resp.bytes();
+            await writeFile(savePath, bytes);
+            this.successCount++;
+            this.opts.callbacks.onProgress(this.successCount, this.failCount);
+        } catch (err) {
+            this.failCount++;
+            this.retryBuffer.push(job);
+            this.opts.callbacks.onProgress(this.successCount, this.failCount);
+            // 半写文件清理（若已存在），避免下次扫描误判为已下载
+            try { if (await exists(savePath)) await removeFile(savePath); } catch { /* 忽略 */ }
+            console.warn("瓦片下载失败:", url, err);
+        }
+    }
+
+    /** 一波队列跑完后的收尾：无失败即完成；有失败按重试上限决定继续或终止 */
+    private async afterWave(): Promise<void> {
+        if (this.stopped || this.finished) return;
+        if (this.retryBuffer.length === 0) { this.finishSuccessfully(); return; }
+        if (this.retryRound >= this.opts.maxRetry) {
+            this.opts.callbacks.onError?.(`重试 ${this.retryRound} 次后仍有 ${this.retryBuffer.length} 张失败`);
+            this.finishWithFailure();
+            return;
+        }
+        this.retryRound++;
+        this.queue = [...this.retryBuffer];
+        this.retryBuffer = [];
+        this.failCount = 0;
+        this.pump();
+    }
+
+    private finishSuccessfully(): void {
+        this.finished = true;
+        this.opts.callbacks.onStatus("completed");
+    }
+
+    private finishWithFailure(): void {
+        this.finished = true;
+        this.opts.callbacks.onStatus("failed");
+    }
+
+    /** 组装瓦片 URL：替换 z/x/y、腾讯/360 的 m/n、天地图的 tk，最后轮换子域名 */
+    private buildTileUrl(x: number, y: number, z: number): string {
+        let url = this.row.tileUrl;
+        if (this.row.mapType === "tencent" || this.row.mapType === "360map") {
+            const flippedY = Math.pow(2, z) - 1 - y;
+            const m = Math.floor(x / 16);
+            const n = Math.floor(flippedY / 16);
+            url = url.replace("{m}", String(m)).replace("{n}", String(n));
+        }
+        url = url
+            .replace("{z}", String(z))
+            .replace("{x}", String(x))
+            .replace("{y}", String(y));
+        if (this.row.mapType === "tdt") url = `${url}${this.opts.tiandituKey}`;
+        let subs: (string | number)[] = [];
+        try { subs = JSON.parse(this.row.subdomains || "[]"); } catch { subs = []; }
+        return replaceSubdomain(url, subs);
+    }
+}

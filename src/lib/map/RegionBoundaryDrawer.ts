@@ -18,13 +18,15 @@ const STROKE_COLOR = 'rgba(64, 158, 255, 0.9)'
 /** 边界填充色：极淡蓝，高亮区域又不遮挡底图判读 */
 const FILL_COLOR = 'rgba(64, 158, 255, 0.12)'
 /** 描边线宽（CSS 像素） */
-const STROKE_WIDTH = 2
+const STROKE_WIDTH = 3
 /** 定位到边界时的最大层级：区域再小也不放到最大比例尺，避免只剩局部 */
-const FIT_MAX_ZOOM = 12
+const FIT_MAX_ZOOM = 15
 /** 定位边距（CSS 像素），避免边界贴住容器边缘 */
 const FIT_PADDING = 40
 /** 坐标串保留小数位数：约 0.1 米精度，足够定位瓦片范围 */
 const EXTENT_PRECISION = 6
+/** 线段虚线样式 */
+const LINE_DASH = [5, 5]
 
 /** 绘制参数 */
 export interface BoundaryDrawOptions {
@@ -249,7 +251,7 @@ export default class RegionBoundaryDrawer {
         this.layer = new VectorLayer({
             source: this.source,
             style: new Style({
-                stroke: new Stroke({ color: STROKE_COLOR, width: STROKE_WIDTH }),
+                stroke: new Stroke({ color: STROKE_COLOR, width: STROKE_WIDTH, lineDash: LINE_DASH }),
                 fill: new Fill({ color: FILL_COLOR })
             })
         })

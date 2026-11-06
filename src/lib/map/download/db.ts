@@ -1,22 +1,13 @@
-import Database from "@tauri-apps/plugin-sql";
-import { isTauri } from "@/lib/env";
+import { execute, getDatabase, initDatabase as initSharedDatabase, selectAll } from "@/lib/db";
 import type { DownloadTaskRow, TaskStatus } from "./types";
 
 /**
- * 下载任务的 SQLite 持久化层。
- * - Tauri 环境：由 tauri-plugin-sql 直接读写 `{AppConfig}/downloads.db`（sqlite: 前缀自动落到
- *   tauri::api::path::BaseDirectory::AppConfig），字段名 camelCase 与前端 DownloadTaskRow
- *   一一对应，SELECT * 结果即可强类型使用。
- *   注意：capabilities 需同时授予 sql:default 与 sql:allow-execute，否则 CREATE/INSERT 会被
- *   ACL 拒绝（历史问题：静默 fallback 到内存，重启即丢任务）。
- * - 浏览器预览环境：db 保持 null，用内存 map 兜底，保证添加/删除/列表刷新流程可跑通；
- *   此环境下的数据不会落盘，仅供 UI 预览。
+ * 下载任务表（download_tasks）的建表与 CRUD —— 下载业务专属。
+ * 数据库连接与底层 SQL 执行由通用层 @/lib/db 负责，这里只关心下载自己的表结构：
+ * - Tauri：先拿共享连接再建表；建表（DDL）失败即向上抛，由 store.init 提示与降级，绝不吞异常。
+ * - 浏览器预览 / 建表失败：本模块用内存表兜底，保证添加/删除/列表刷新流程可跑通（此环境数据不落盘）。
+ *   用 downloadReady 标记「下载表是否可用」，既区分开浏览器与建表失败，又不影响共享连接服务其它模块。
  */
-
-let db: Database | null = null;
-
-/** 浏览器预览环境的内存兜底表 */
-const memoryRows = new Map<string, DownloadTaskRow>();
 
 const CREATE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS download_tasks (
@@ -43,41 +34,44 @@ CREATE TABLE IF NOT EXISTS download_tasks (
   failCount    INTEGER NOT NULL DEFAULT 0
 )`;
 
+/** 浏览器预览环境的内存兜底表 */
+const memoryRows = new Map<string, DownloadTaskRow>();
+
+/** 下载表是否可用真实 SQLite（建表成功后置真；浏览器或建表失败时为假，走内存兜底） */
+let downloadReady = false;
+
 /**
- * 幂等初始化：非 Tauri 环境跳过；已初始化直接返回。
- * 失败不再吞异常：一旦 load/CREATE TABLE 出错就向上抛，由 store.init 决定提示与降级；
- * 避免"表面成功、实际全走内存兜底"这种重启后任务消失的隐蔽故障。
+ * 初始化下载库：确保共享连接就绪后建表。
+ * - 浏览器预览：initSharedDatabase 返回 null，直接跳过（downloadReady 保持 false）。
+ * - 建表失败：execute 抛出且 downloadReady 保持 false，交由 store.init 提示并回退内存。
  */
 export async function initDatabase(): Promise<void> {
-    if (!isTauri || db) return;
-    const loaded = await Database.load("sqlite:downloads.db");
-    try {
-        await loaded.execute(CREATE_TABLE_SQL);
-    } catch (err) {
-        // 建表失败即关闭连接并向上抛，防止后续 execute 都失败但代码却当成功处理
-        try { await loaded.close(); } catch { /* 忽略 */ }
-        throw err;
-    }
-    db = loaded;
+    const conn = await initSharedDatabase();
+    if (!conn) return;
+    await conn.execute(CREATE_TABLE_SQL);
+    downloadReady = true;
+}
+
+/** 当前是否应走 SQLite：连接存在且下载表已就绪 */
+function useSqlite(): boolean {
+    return getDatabase() !== null && downloadReady;
 }
 
 /** 按创建时间倒序读取全部任务（最新在前） */
 export async function listTasks(): Promise<DownloadTaskRow[]> {
-    if (!db) {
+    if (!useSqlite()) {
         return Array.from(memoryRows.values()).sort((a, b) => b.createdAt - a.createdAt);
     }
-    return await db.select<DownloadTaskRow[]>(
-        "SELECT * FROM download_tasks ORDER BY createdAt DESC",
-    );
+    return await selectAll<DownloadTaskRow>("SELECT * FROM download_tasks ORDER BY createdAt DESC");
 }
 
 /** 插入一条新任务（首次入库时 successCount/failCount 由调用方给初值） */
 export async function insertTask(row: DownloadTaskRow): Promise<void> {
-    if (!db) {
+    if (!useSqlite()) {
         memoryRows.set(row.id, row);
         return;
     }
-    await db.execute(
+    await execute(
         `INSERT INTO download_tasks (
             id, name, status, kind, baseTaskId, createdAt,
             mapSource, region, area, levels, extent, projection, annotation,
@@ -101,12 +95,12 @@ export async function updateTaskProgress(
     successCount: number,
     failCount: number,
 ): Promise<void> {
-    if (!db) {
+    if (!useSqlite()) {
         const r = memoryRows.get(id);
         if (r) { r.successCount = successCount; r.failCount = failCount; }
         return;
     }
-    await db.execute(
+    await execute(
         "UPDATE download_tasks SET successCount=$1, failCount=$2 WHERE id=$3",
         [successCount, failCount, id],
     );
@@ -114,19 +108,19 @@ export async function updateTaskProgress(
 
 /** 更新任务状态（pending / downloading / paused / failed / completed） */
 export async function updateTaskStatus(id: string, status: TaskStatus): Promise<void> {
-    if (!db) {
+    if (!useSqlite()) {
         const r = memoryRows.get(id);
         if (r) r.status = status;
         return;
     }
-    await db.execute("UPDATE download_tasks SET status=$1 WHERE id=$2", [status, id]);
+    await execute("UPDATE download_tasks SET status=$1 WHERE id=$2", [status, id]);
 }
 
 /** 删除任务（同时移除 runner 由上层负责） */
 export async function deleteTask(id: string): Promise<void> {
-    if (!db) {
+    if (!useSqlite()) {
         memoryRows.delete(id);
         return;
     }
-    await db.execute("DELETE FROM download_tasks WHERE id=$1", [id]);
+    await execute("DELETE FROM download_tasks WHERE id=$1", [id]);
 }

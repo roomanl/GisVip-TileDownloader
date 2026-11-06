@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Plus } from "lucide-vue-next";
@@ -35,6 +36,7 @@ import { useDownloadStore } from "@/stores/download";
 const map = useMapStore();
 const settings = useSettingsStore();
 const download = useDownloadStore();
+const router = useRouter();
 
 /** 打开系统目录选择器，选定后立即持久化下载路径（系统设置页同步生效） */
 async function pickDownloadPath() {
@@ -68,6 +70,9 @@ async function submitTask(task: DownloadTask, overrideName?: string) {
     const created = await download.createFromSnapshot(task, overrideName);
     const suffix = created.label ? "（含注记任务）" : "";
     toast.success(`已添加下载任务：${created.base.name}${suffix}`);
+    // 写入成功即跳转下载管理页：store 在 createFromSnapshot 里已把 selectedId 指向新任务，
+    // 下载页 onMounted 读取 store 会直接选中刚添加的任务。
+    void router.push({ name: "download" });
   } catch (err) {
     console.error("写入下载任务失败:", err);
     toast.error("写入下载任务失败，详见控制台日志");

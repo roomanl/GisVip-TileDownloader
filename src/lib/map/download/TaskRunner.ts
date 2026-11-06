@@ -2,8 +2,8 @@ import { fetch } from "@tauri-apps/plugin-http";
 import { exists, mkdir, remove as removeFile, writeFile } from "@tauri-apps/plugin-fs";
 import { join } from "@tauri-apps/api/path";
 import { isBdMap, longlat2bdtile, longlat2tile, replaceSubdomain } from "@/lib/map/utils/Utils";
+import { RandomUserAgent } from '@/lib/userAgent';
 import { scanExistingTiles } from "./BatchProcessor";
-import { randomUserAgent } from "./ua";
 import type { DownloadTaskRow, TaskStatus } from "./types";
 
 /** 单个瓦片下载任务（内存队列元素，避免闭包内多次解析） */
@@ -161,7 +161,7 @@ export class TaskRunner {
             if (!await exists(saveDir)) await mkdir(saveDir, { recursive: true });
             const resp = await fetch(url, {
                 method: "GET",
-                headers: { "User-Agent": randomUserAgent() },
+                headers: { "User-Agent": RandomUserAgent.generate() },
             });
             if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
             const bytes = await resp.bytes();

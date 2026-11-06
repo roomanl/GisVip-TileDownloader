@@ -30,6 +30,12 @@ const gridActive = ref(false);
 const drawActive = ref(false);
 /** 当前地图层级：滑块与视图双向同步的单一数据源（视图层级取整后写入） */
 const zoomLevel = ref(MIN_ZOOM);
+/**
+ * 视图层级回写中标记：区分 zoomLevel 的变化来自「视图自身（滚轮/缩放按钮/定位动画）」还是「用户拖动滑块/键盘调层」。
+ * 仅后者需要反向 setZoom；前者若再回灌会调用 setZoom 打断正在进行的 fit/flyTo 动画，
+ * 表现为「地图移动到一半就停、要点好几次才到位」，故回写时置位、watcher 消费后即复位。
+ */
+let viewSyncingZoom = false;
 /** 鼠标经纬度(WGS84)[lng, lat]：坐标展示组件的单一数据源，由地图鼠标事件回填 */
 const coordinate = ref<[number, number] | null>(null);
 /** 坐标取值模式：move 实时跟随鼠标，click 仅点击地图后更新 */
@@ -127,7 +133,13 @@ onMounted(() => {
 
   // 层级双向同步：初始值取视图当前层级，后续由视图变化回写（取整，缩放动画中为小数）
   zoomLevel.value = Math.round(instance.getZoom());
-  instance.onChangeZoom((zoom) => (zoomLevel.value = Math.round(zoom)));
+  instance.onChangeZoom((zoom) => {
+    const rounded = Math.round(zoom);
+    // 回写置位：值未变则 watcher 不触发，需当场复位，避免标记泄漏误吞后续用户调层
+    if (zoomLevel.value === rounded) return;
+    viewSyncingZoom = true;
+    zoomLevel.value = rounded;
+  });
 
   // 坐标：实时模式下鼠标移动跟随，点击模式下仅点击地图后更新
   instance.onPointerMove((lonlat) => {
@@ -158,8 +170,15 @@ watch(
 // 选中行政区划变化：绘制/清除区域边界，并同步回填的下载范围与面积
 watch(() => mapStore.selectedRegion, () => void renderRegionBoundary());
 
-// 滑块拖动/键盘调层：地图跟随缩放（视图变化后又会把层级写回本值，同值不会抖动）
-watch(zoomLevel, (level) => olMap.value?.setZoom(level));
+// 滑块拖动/键盘调层：地图跟随缩放。视图回写（滚轮/动画/fit）触发的变化在此吞掉，
+// 不再反向 setZoom，否则会打断正在进行的定位动画（见 viewSyncingZoom）。
+watch(zoomLevel, (level) => {
+  if (viewSyncingZoom) {
+    viewSyncingZoom = false;
+    return;
+  }
+  olMap.value?.setZoom(level);
+});
 
 // 页面被 KeepAlive 缓存，重新显示时容器宽度可能已变，需刷新一次尺寸
 onActivated(() => olMap.value?.updateSize());

@@ -47,6 +47,7 @@ function onSelect(id: string) {
       :task="selectedTask"
       :logs="selectedLogs"
       :scanning="selectedScanning"
+      :scan-tile-details="download.scanTileDetails"
       @start="download.start"
       @pause="download.pause"
       @open-folder="download.openFolder"

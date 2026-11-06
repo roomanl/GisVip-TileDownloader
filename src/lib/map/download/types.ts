@@ -19,6 +19,20 @@ export interface LogEntry {
 }
 
 /**
+ * 单级瓦片详情（内存态，不持久化）。
+ * total 由「层级 + 坐标范围 + 坐标系」计算得到；downloaded 由递归扫描 {outputPath}/{z} 目录得到。
+ * 供「瓦片详情」抽屉表格逐行展示，汇总行直接累加各级而无需重新计算/扫描。
+ */
+export interface LevelTileDetail {
+    /** 缩放层级 */
+    zoom: number;
+    /** 该级应有瓦片数 */
+    total: number;
+    /** 该级已下载瓦片数（扫描得到） */
+    downloaded: number;
+}
+
+/**
  * SQLite 数据行 + 前端展示对象的共用 shape。
  * 列名与字段名一一对应（camelCase），避免多余的行映射代码。
  */

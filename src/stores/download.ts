@@ -5,6 +5,12 @@ import { toast } from "vue-sonner";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { isTauri } from "@/lib/env";
 import { TaskRunner } from "@/lib/map/download/TaskRunner";
+import { scanLevelTileCount } from "@/lib/map/download/BatchProcessor";
+import {
+    calculateBdTileCount,
+    calculateTileCount,
+    isBdMap,
+} from "@/lib/map/utils/Utils";
 import {
     deleteTask,
     initDatabase,
@@ -19,7 +25,7 @@ import {
     LABEL_NAME_SUFFIX,
     sanitizeTaskName,
 } from "@/lib/map/download/types";
-import type { DownloadTaskRow, LogEntry, LogLevel, TaskKind, TaskStatus } from "@/lib/map/download/types";
+import type { DownloadTaskRow, LevelTileDetail, LogEntry, LogLevel, TaskKind, TaskStatus } from "@/lib/map/download/types";
 import type { DownloadTask } from "@/stores/map";
 import { useSettingsStore } from "@/stores/settings";
 
@@ -174,6 +180,66 @@ export const useDownloadStore = defineStore("download", () => {
     /** 该任务是否正在扫描（供 UI 禁用「开始下载」并显示 loading） */
     function isScanning(id: string | null | undefined): boolean {
         return id ? scanningIds.has(id) : false;
+    }
+
+    /**
+     * 逐级给出瓦片详情：total 由 extent+层级+坐标系现算（与 task.tileCount 同一套算法），
+     * downloaded 递归扫描 {outputPath}/{z} 目录得到。每次调用都会重新扫描，供抽屉打开与刷新按钮使用。
+     * 扫描耗时较长：先同步回调全量层级（downloaded 置 NaN 占位），进入某级后先置 0、
+     * 扫描过程中每推进一段目录再实时回调本级计数，UI 行数字持续递增，避免长时间停留在省略号。
+     * 浏览器预览环境无法读盘，downloaded 统一回退 0（仅展示应有瓦片数）。
+     */
+    async function scanTileDetails(
+        id: string,
+        onLevel?: (detail: LevelTileDetail | null, initial?: LevelTileDetail[]) => void,
+    ): Promise<LevelTileDetail[]> {
+        const row = findRow(id);
+        if (!row) return [];
+        const [minZoom, maxZoom] = row.levels.split("-").map(Number);
+        const extent = row.extent.split(",").map(Number);
+        if (![minZoom, maxZoom, ...extent].every(Number.isFinite)) return [];
+        const { levels } = isBdMap(row.mapType)
+            ? calculateBdTileCount(extent, [minZoom, maxZoom])
+            : calculateTileCount(extent, [minZoom, maxZoom]);
+        // Tauri 下已下载数未扫完前用 NaN 占位（UI 展示“…”）；浏览器无法读盘直接 0
+        const placeholder = isTauri ? NaN : 0;
+        let details: LevelTileDetail[] = levels.map((lv) => ({
+            zoom: lv.zoom,
+            total: lv.tileCount,
+            downloaded: placeholder,
+        }));
+        // 先同步交付层级与应有瓦片数（detail 为 null 表示全量初始化），扫描过程中增量回填。
+        // 注意：每次回调都传全新数组快照——若把同一个原始数组交给 UI 存入 ref，
+        // 后续直写原始引用会绕过响应式 Proxy，界面永远停在占位省略号。
+        const publish = (index: number, downloaded: number) => {
+            const snapshot = details.map((d, j) =>
+                j === index ? { ...d, downloaded } : { ...d },
+            );
+            details = snapshot;
+            onLevel?.(null, details);
+        };
+        onLevel?.(null, details);
+        if (isTauri) {
+            for (let i = 0; i < levels.length; i++) {
+                const lv = levels[i];
+                // 进入本级先置 0（表征扫描已推进到本级），扫描期间每批实时回填当前计数
+                const fill = (downloaded: number) => publish(i, downloaded);
+                fill(0);
+                try {
+                    const count = await scanLevelTileCount(
+                        row.outputPath,
+                        lv.zoom,
+                        row.tileFormat,
+                        fill,
+                    );
+                    fill(count);
+                } catch (err) {
+                    console.error(`扫描层级 ${lv.zoom} 失败:`, err);
+                    fill(0);
+                }
+            }
+        }
+        return details;
     }
 
     /** Runner 回调：把状态与进度同步到响应式行 + SQLite；progress 采用去抖，避免密集写盘 */
@@ -336,6 +402,7 @@ export const useDownloadStore = defineStore("download", () => {
         getLogs,
         clearLogs,
         isScanning,
+        scanTileDetails,
         createFromSnapshot,
         start,
         pause,

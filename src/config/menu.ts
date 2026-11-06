@@ -12,18 +12,13 @@
  */
 import type { Component } from "vue";
 import {
-    Activity,
-    Blocks,
     Compass,
     Download,
     KeyRound,
-    LayoutDashboard,
     ListChecks,
     Map,
-    MessageSquare,
     Settings,
     SlidersHorizontal,
-    Wrench,
 } from "lucide-vue-next";
 
 /** 可打开页面的菜单项（栏二子项，或独立的单页模块） */
@@ -92,37 +87,6 @@ export const menuConfig: MenuConfig = {
             route: "/download",
             component: () => import("@/views/modules/download/index.vue"),
             bleed: true,
-        }, {
-            // 类型 1：有二级菜单 → 3 栏布局
-            kind: "group",
-            id: "home",
-            title: "首页",
-            icon: Blocks,
-            children: [
-                {
-                    kind: "page",
-                    id: "dashboard",
-                    title: "Dashboard",
-                    icon: LayoutDashboard,
-                    route: "/dashboard",
-                    component: () => import("@/views/modules/dashboard/index.vue"),
-                },
-                {
-                    kind: "page",
-                    id: "balurus",
-                    title: "Balurus",
-                    icon: Activity,
-                    route: "/balurus",
-                    component: () => import("@/views/modules/balurus/index.vue"),
-                },
-            ],
-        },
-        {
-            // 类型 3：自定义动作 → 点击弹出 Dialog，不打开页面
-            kind: "custom",
-            id: "tools",
-            title: "工具",
-            icon: Wrench,
         },
     ],
     bottomItems: [
@@ -158,12 +122,6 @@ export const menuConfig: MenuConfig = {
                     component: () => import("@/views/modules/settings/map/index.vue"),
                 },
             ],
-        },
-        {
-            kind: "custom",
-            id: "feedback",
-            title: "反馈",
-            icon: MessageSquare,
         },
     ],
 };

@@ -4,6 +4,20 @@ export type TaskStatus = "pending" | "downloading" | "paused" | "failed" | "comp
 /** 任务种类：底图 or 注记（勾选"同时下载注记"时写入 2 条） */
 export type TaskKind = "base" | "label";
 
+/** 下载日志级别：info 常规进展，warn 可恢复异常（如单张失败重试），error 终止性错误 */
+export type LogLevel = "info" | "warn" | "error";
+
+/**
+ * 单条下载日志（内存态，不持久化）。
+ * 由 TaskRunner 在扫描/建队/重试/收尾等关键节点产出，store 按任务 id 缓存。
+ */
+export interface LogEntry {
+    /** 记录时间戳（毫秒） */
+    time: number;
+    level: LogLevel;
+    message: string;
+}
+
 /**
  * SQLite 数据行 + 前端展示对象的共用 shape。
  * 列名与字段名一一对应（camelCase），避免多余的行映射代码。

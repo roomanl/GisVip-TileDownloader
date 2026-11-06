@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import dayjs from "dayjs";
 import {
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   Pause,
   Play,
   Ruler,
+  ScrollText,
   Tags,
   Trash2,
   XCircle,
@@ -25,15 +26,28 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  Drawer,
+  DrawerClose,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import {
   isCompletedTask,
   progressPercent,
   statusText,
   TASK_STATUS_META,
   type DownloadTaskRow,
+  type LogEntry,
+  type LogLevel,
 } from "@/lib/map/download/types";
 
 const props = defineProps<{
   task: DownloadTaskRow | null;
+  /** 当前任务的内存日志（由 store 注入，任务无则为空数组） */
+  logs?: LogEntry[];
 }>();
 
 const emit = defineEmits<{
@@ -108,6 +122,46 @@ const startDisabled = computed(() => {
   return s === "downloading" || s === "completed";
 });
 const pauseDisabled = computed(() => props.task?.status !== "downloading");
+
+// ===== 下载日志抽屉 =====
+/** 抽屉开关（纯 UI 局部态，不影响跨页面的任务数据） */
+const logsOpen = ref(false);
+/** 日志滚动容器：新日志到达时自动滞到底部 */
+const logListRef = ref<HTMLDivElement>();
+
+/** 日志级别→颜色与文本映射 */
+const LOG_LEVEL_CLASS: Record<LogLevel, string> = {
+  info: "text-foreground",
+  warn: "text-amber-600 dark:text-amber-400",
+  error: "text-destructive",
+};
+
+/** 当前日志数组（未传时回退空数组） */
+const logEntries = computed(() => props.logs ?? []);
+
+/** 日志时间戳格式化（HH:mm:ss） */
+function formatLogTime(time: number): string {
+  return dayjs(time).format("HH:mm:ss");
+}
+
+// 抽屉开启且日志增量时自动滚到底部（nextTick 等 DOM 渲染完成）
+watch(
+  () => logEntries.value.length,
+  async () => {
+    if (!logsOpen.value) return;
+    await nextTick();
+    const el = logListRef.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  },
+);
+
+/** 打开抽屉：开启后立即对齐到底部（需等抽屉动画挂载 DOM） */
+async function openLogs() {
+  logsOpen.value = true;
+  await nextTick();
+  const el = logListRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+}
 </script>
 
 <template>
@@ -248,6 +302,9 @@ const pauseDisabled = computed(() => props.task?.status !== "downloading");
           <Button size="sm" variant="outline" :disabled="pauseDisabled" @click="emit('pause', task.id)">
             <Pause />暂停任务
           </Button>
+          <Button size="sm" variant="outline" @click="openLogs">
+            <ScrollText />下载日志
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -276,6 +333,50 @@ const pauseDisabled = computed(() => props.task?.status !== "downloading");
           </Button>
         </template>
       </div>
+
+      <!-- 下载日志抽屉：从右侧弹出，展示当次会话的内存日志（不持久化） -->
+      <Drawer v-model:open="logsOpen" swipeDirection="right">
+        <DrawerContent class="inset-y-0 right-0 flex h-full w-full max-w-xl flex-col border-l">
+          <DrawerHeader class="border-b text-left">
+            <DrawerTitle class="truncate">下载日志</DrawerTitle>
+            <DrawerDescription class="truncate text-xs">
+              {{ task.name }}
+            </DrawerDescription>
+          </DrawerHeader>
+
+          <!-- 日志主体：等宽字体、自动吸底滚动 -->
+          <div
+            ref="logListRef"
+            class="min-h-0 flex-1 overflow-auto bg-muted/30 px-4 py-3"
+          >
+            <p
+              v-if="logEntries.length === 0"
+              class="flex h-full items-center justify-center text-sm text-muted-foreground"
+            >
+              暂无日志，任务开始后实时输出
+            </p>
+            <ol v-else class="space-y-1 font-mono text-xs leading-relaxed">
+              <li
+                v-for="(entry, i) in logEntries"
+                :key="i"
+                class="flex gap-2"
+                :class="LOG_LEVEL_CLASS[entry.level]"
+              >
+                <span class="shrink-0 tabular-nums text-muted-foreground">
+                  {{ formatLogTime(entry.time) }}
+                </span>
+                <span class="break-all">{{ entry.message }}</span>
+              </li>
+            </ol>
+          </div>
+
+          <DrawerFooter class="border-t">
+            <DrawerClose as-child>
+              <Button variant="outline" class="w-full">关闭</Button>
+            </DrawerClose>
+          </DrawerFooter>
+        </DrawerContent>
+      </Drawer>
     </template>
   </div>
 </template>

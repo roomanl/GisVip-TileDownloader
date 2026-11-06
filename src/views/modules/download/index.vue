@@ -21,6 +21,11 @@ const selectedTask = computed(
   () => download.tasks.find((t) => t.id === download.selectedId) ?? null,
 );
 
+/** 选中任务的内存日志：selectedId 变化重取，任务跑动时 store 内数组 push 驱动抽屉实时刷新 */
+const selectedLogs = computed(() =>
+  download.selectedId ? download.getLogs(download.selectedId) : [],
+);
+
 function onSelect(id: string) {
   download.selectedId = id;
 }
@@ -37,6 +42,7 @@ function onSelect(id: string) {
     <!-- 右栏：任务详情 -->
     <TaskDetailPanel
       :task="selectedTask"
+      :logs="selectedLogs"
       @start="download.start"
       @pause="download.pause"
       @open-folder="download.openFolder"

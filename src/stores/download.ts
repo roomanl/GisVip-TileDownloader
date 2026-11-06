@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref, shallowRef } from "vue";
+import { reactive, ref, shallowRef } from "vue";
 import dayjs from "dayjs";
 import { toast } from "vue-sonner";
 import { openPath } from "@tauri-apps/plugin-opener";
@@ -19,7 +19,7 @@ import {
     LABEL_NAME_SUFFIX,
     sanitizeTaskName,
 } from "@/lib/map/download/types";
-import type { DownloadTaskRow, TaskKind, TaskStatus } from "@/lib/map/download/types";
+import type { DownloadTaskRow, LogEntry, LogLevel, TaskKind, TaskStatus } from "@/lib/map/download/types";
 import type { DownloadTask } from "@/stores/map";
 import { useSettingsStore } from "@/stores/settings";
 
@@ -28,6 +28,9 @@ function makeId(): string {
     if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
     return `t-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+/** 单任务日志缓存上限：超出后丢弃最早的条目，避免大任务长时间跑导致内存无界增长 */
+const MAX_LOG_ENTRIES = 1000;
 
 /**
  * 下载任务共享状态（下载管理页 & 地图页共用）：
@@ -42,6 +45,12 @@ export const useDownloadStore = defineStore("download", () => {
     const selectedId = ref<string | null>(null);
     /** runner 实例集合：不用响应式，只以 id 索引，避免 Vue 深度跟踪类内部字段 */
     const runners = shallowRef(new Map<string, TaskRunner>());
+    /**
+     * 下载日志（内存态，不持久化）：以任务 id 为键的响应式 Map。
+     * reactive 包装的 Map，get 返回的数组也是响应式代理，push 即可驱动抽屉实时刷新；
+     * 重启后为空（仅当次会话的 runner 产出），与“不落库”的需求一致。
+     */
+    const taskLogs = reactive(new Map<string, LogEntry[]>());
 
     /** 首次进入应用/页面时调用：建表 + 读取任务；冷启动时把中断的 downloading 归为 paused */
     async function init(): Promise<void> {
@@ -128,6 +137,27 @@ export const useDownloadStore = defineStore("download", () => {
         return sanitizeTaskName(`${name}_${dayjs().format("YYYYMMDDHHmmss")}`);
     }
 
+    /** 追加一条下载日志（内存）：超过上限后从头部丢弃最早条目 */
+    function appendLog(id: string, level: LogLevel, message: string): void {
+        let arr = taskLogs.get(id);
+        if (!arr) {
+            arr = [];
+            taskLogs.set(id, arr);
+        }
+        arr.push({ time: Date.now(), level, message });
+        if (arr.length > MAX_LOG_ENTRIES) arr.splice(0, arr.length - MAX_LOG_ENTRIES);
+    }
+
+    /** 读取某任务的日志数组（无则空数组）；供详情抽屉实时展示 */
+    function getLogs(id: string): LogEntry[] {
+        return taskLogs.get(id) ?? [];
+    }
+
+    /** 清理某任务的内存日志 */
+    function clearLogs(id: string): void {
+        taskLogs.delete(id);
+    }
+
     /** Runner 回调：把状态与进度同步到响应式行 + SQLite；progress 采用去抖，避免密集写盘 */
     function bindRunner(row: DownloadTaskRow): TaskRunner {
         const settings = useSettingsStore();
@@ -154,6 +184,9 @@ export const useDownloadStore = defineStore("download", () => {
             },
             onError(reason: string) {
                 toast.error(`「${row.name}」${reason}`);
+            },
+            onLog(level: LogLevel, message: string) {
+                appendLog(row.id, level, message);
             },
         };
         return new TaskRunner(row, {
@@ -233,10 +266,11 @@ export const useDownloadStore = defineStore("download", () => {
         runners.value.get(id)?.pause();
     }
 
-    /** 删除：停 runner、去 DB 记录、去响应式；若删掉的是选中项，选中相邻项 */
+    /** 删除：停 runner、去 DB 记录、去响应式与内存日志；若删掉的是选中项，选中相邻项 */
     async function remove(id: string): Promise<void> {
         runners.value.get(id)?.pause();
         runners.value.delete(id);
+        clearLogs(id);
         await deleteTask(id);
         const idx = tasks.value.findIndex((t) => t.id === id);
         if (idx !== -1) tasks.value.splice(idx, 1);
@@ -277,6 +311,8 @@ export const useDownloadStore = defineStore("download", () => {
         composeBaseName,
         isNameTaken,
         withTimestampSuffix,
+        getLogs,
+        clearLogs,
         createFromSnapshot,
         start,
         pause,

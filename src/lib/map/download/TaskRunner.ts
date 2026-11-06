@@ -4,7 +4,7 @@ import { join } from "@tauri-apps/api/path";
 import { isBdMap, longlat2bdtile, longlat2tile, replaceSubdomain } from "@/lib/map/utils/Utils";
 import { RandomUserAgent } from '@/lib/userAgent';
 import { scanExistingTiles } from "./BatchProcessor";
-import type { DownloadTaskRow, TaskStatus } from "./types";
+import type { DownloadTaskRow, LogLevel, TaskStatus } from "./types";
 
 /** 单个瓦片下载任务（内存队列元素，避免闭包内多次解析） */
 interface TileJob { x: number; y: number; z: number; }
@@ -17,6 +17,8 @@ export interface TaskRunnerCallbacks {
     onStatus: (status: TaskStatus) => void;
     /** 引擎终止的可选原因文案（供 toast 展示，例如"扫描失败"或"重试次数已达上限"）*/
     onError?: (reason: string) => void;
+    /** 下载过程日志：扫描/建队/重试/收尾等关键节点，store 层按任务缓存到内存 */
+    onLog?: (level: LogLevel, message: string) => void;
 }
 
 /** Runner 启动参数：并发数与重试次数由系统设置传入 */
@@ -54,21 +56,29 @@ export class TaskRunner {
         this.failCount = row.failCount;
     }
 
+    /** 输出一条下载日志（store 未注入 onLog 时静默） */
+    private log(level: LogLevel, message: string): void {
+        this.opts.callbacks.onLog?.(level, message);
+    }
+
     /** 启动任务：首次调用做扫描与建队；结束后再次调用视作「重跑失败项」*/
     async start(): Promise<void> {
         if (this.active > 0 || (this.started && !this.finished)) return;
         this.stopped = false;
         try {
             if (!this.started) {
+                this.log("info", "任务开始：扫描已下载瓦片…");
                 await this.scanExisting();
                 this.buildQueue();
                 this.started = true;
+                this.log("info", `队列构建完成：待下载 ${this.queue.length.toLocaleString()} 张`);
             } else {
                 // 已完成一次后再次启动 → 重跑失败的瓦片
                 this.queue = [...this.retryBuffer];
                 this.retryBuffer = [];
                 this.failCount = 0;
                 this.finished = false;
+                this.log("info", `重跑失败项：共 ${this.queue.length.toLocaleString()} 张`);
             }
             this.opts.callbacks.onStatus("downloading");
             if (this.queue.length === 0 && this.active === 0) {
@@ -78,6 +88,7 @@ export class TaskRunner {
             this.pump();
         } catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
+            this.log("error", `任务启动失败：${reason}`);
             this.opts.callbacks.onError?.(`任务启动失败：${reason}`);
             this.opts.callbacks.onStatus("failed");
             this.finished = true;
@@ -87,6 +98,7 @@ export class TaskRunner {
     /** 暂停：停止派发新任务；进行中的请求跑完后自然归零 */
     pause(): void {
         this.stopped = true;
+        this.log("info", "任务已暂停");
         this.opts.callbacks.onStatus("paused");
     }
 
@@ -94,6 +106,7 @@ export class TaskRunner {
     resume(): void {
         if (!this.started || this.finished) { void this.start(); return; }
         this.stopped = false;
+        this.log("info", "任务继续下载");
         this.opts.callbacks.onStatus("downloading");
         this.pump();
     }
@@ -106,6 +119,7 @@ export class TaskRunner {
         await scanExistingTiles(this.row.outputPath, this.row.tileFormat, (k) => keys.add(k));
         this.processedKeys = keys;
         this.successCount = keys.size;
+        if (keys.size > 0) this.log("info", `扫描到已下载 ${keys.size.toLocaleString()} 张，将跳过`);
         this.opts.callbacks.onProgress(this.successCount, this.failCount);
     }
 
@@ -174,6 +188,8 @@ export class TaskRunner {
             this.opts.callbacks.onProgress(this.successCount, this.failCount);
             // 半写文件清理（若已存在），避免下次扫描误判为已下载
             try { if (await exists(savePath)) await removeFile(savePath); } catch { /* 忽略 */ }
+            const reason = err instanceof Error ? err.message : String(err);
+            this.log("warn", `瓦片 ${z}/${x}/${y} 下载失败：${reason}`);
             console.warn("瓦片下载失败:", url, err);
         }
     }
@@ -183,11 +199,13 @@ export class TaskRunner {
         if (this.stopped || this.finished) return;
         if (this.retryBuffer.length === 0) { this.finishSuccessfully(); return; }
         if (this.retryRound >= this.opts.maxRetry) {
+            this.log("error", `重试 ${this.retryRound} 轮后仍有 ${this.retryBuffer.length.toLocaleString()} 张失败，终止`);
             this.opts.callbacks.onError?.(`重试 ${this.retryRound} 次后仍有 ${this.retryBuffer.length} 张失败`);
             this.finishWithFailure();
             return;
         }
         this.retryRound++;
+        this.log("warn", `第 ${this.retryRound} 轮重试：${this.retryBuffer.length.toLocaleString()} 张失败瓦片重新入队`);
         this.queue = [...this.retryBuffer];
         this.retryBuffer = [];
         this.failCount = 0;
@@ -196,11 +214,13 @@ export class TaskRunner {
 
     private finishSuccessfully(): void {
         this.finished = true;
+        this.log("info", `下载完成：成功 ${this.successCount.toLocaleString()} 张`);
         this.opts.callbacks.onStatus("completed");
     }
 
     private finishWithFailure(): void {
         this.finished = true;
+        this.log("error", `下载结束：仍有 ${this.retryBuffer.length.toLocaleString()} 张未成功`);
         this.opts.callbacks.onStatus("failed");
     }
 

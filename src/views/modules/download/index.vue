@@ -26,6 +26,9 @@ const selectedLogs = computed(() =>
   download.selectedId ? download.getLogs(download.selectedId) : [],
 );
 
+/** 选中任务是否正在扫描已下载瓦片（驱动详情页「开始下载」按钮 loading） */
+const selectedScanning = computed(() => download.isScanning(download.selectedId));
+
 function onSelect(id: string) {
   download.selectedId = id;
 }
@@ -43,6 +46,7 @@ function onSelect(id: string) {
     <TaskDetailPanel
       :task="selectedTask"
       :logs="selectedLogs"
+      :scanning="selectedScanning"
       @start="download.start"
       @pause="download.pause"
       @open-folder="download.openFolder"

@@ -19,6 +19,12 @@ export interface TaskRunnerCallbacks {
     onError?: (reason: string) => void;
     /** 下载过程日志：扫描/建队/重试/收尾等关键节点，store 层按任务缓存到内存 */
     onLog?: (level: LogLevel, message: string) => void;
+    /**
+     * 扫描已下载瓦片进行中标记：仅首次启动（断点续传）时置位，扫描+建队结束即复位。
+     * 重启后首次启动需递归遍历磁盘，耗时可能较长，UI 据此禁用「开始下载」并显示 loading，
+     * 避免用户误以为卡住。
+     */
+    onScanning?: (scanning: boolean) => void;
 }
 
 /** Runner 启动参数：并发数与重试次数由系统设置传入 */
@@ -44,6 +50,8 @@ export class TaskRunner {
     private stopped = false;
     private started = false;
     private finished = false;
+    /** 扫描+建队进行中标志：防止扫描期间用户重复点击 start 导致重入扫描 */
+    private scanning = false;
     private processedKeys = new Set<string>();
     private retryBuffer: TileJob[] = [];
     private retryRound = 0;
@@ -63,15 +71,29 @@ export class TaskRunner {
 
     /** 启动任务：首次调用做扫描与建队；结束后再次调用视作「重跑失败项」*/
     async start(): Promise<void> {
-        if (this.active > 0 || (this.started && !this.finished)) return;
+        if (this.active > 0 || this.scanning || (this.started && !this.finished)) return;
         this.stopped = false;
         try {
             if (!this.started) {
                 this.log("info", "任务开始：扫描已下载瓦片…");
-                await this.scanExisting();
-                this.buildQueue();
+                this.scanning = true;
+                this.opts.callbacks.onScanning?.(true);
+                let scanMs = 0;
+                try {
+                    const scanStart = Date.now();
+                    await this.scanExisting();
+                    scanMs = Date.now() - scanStart;
+                    this.buildQueue();
+                } finally {
+                    // 无论成功或抛错都要复位扫描态，避免按钮永久卡在 loading
+                    this.scanning = false;
+                    this.opts.callbacks.onScanning?.(false);
+                }
                 this.started = true;
-                this.log("info", `队列构建完成：待下载 ${this.queue.length.toLocaleString()} 张`);
+                this.log(
+                    "info",
+                    `扫描完成：耗时 ${(scanMs / 1000).toFixed(1)}s，待下载 ${this.queue.length.toLocaleString()} 张`,
+                );
             } else {
                 // 已完成一次后再次启动 → 重跑失败的瓦片
                 this.queue = [...this.retryBuffer];

@@ -52,6 +52,13 @@ export const useDownloadStore = defineStore("download", () => {
      */
     const taskLogs = reactive(new Map<string, LogEntry[]>());
 
+    /**
+     * 正在扫描已下载瓦片的任务 id 集合（内存态，仅当次会话）。
+     * 重启后首次启动需递归遍历磁盘耗时较长，详情页「开始下载」按钮据此显示 loading 并禁用。
+     * reactive 包装的 Set，add/delete 能被模板/计算属性追踪。
+     */
+    const scanningIds = reactive(new Set<string>());
+
     /** 首次进入应用/页面时调用：建表 + 读取任务；冷启动时把中断的 downloading 归为 paused */
     async function init(): Promise<void> {
         if (ready.value) return;
@@ -158,6 +165,17 @@ export const useDownloadStore = defineStore("download", () => {
         taskLogs.delete(id);
     }
 
+    /** 标记/清除某任务的扫描中状态（由 runner 的 onScanning 回调驱动） */
+    function setScanning(id: string, scanning: boolean): void {
+        if (scanning) scanningIds.add(id);
+        else scanningIds.delete(id);
+    }
+
+    /** 该任务是否正在扫描（供 UI 禁用「开始下载」并显示 loading） */
+    function isScanning(id: string | null | undefined): boolean {
+        return id ? scanningIds.has(id) : false;
+    }
+
     /** Runner 回调：把状态与进度同步到响应式行 + SQLite；progress 采用去抖，避免密集写盘 */
     function bindRunner(row: DownloadTaskRow): TaskRunner {
         const settings = useSettingsStore();
@@ -187,6 +205,9 @@ export const useDownloadStore = defineStore("download", () => {
             },
             onLog(level: LogLevel, message: string) {
                 appendLog(row.id, level, message);
+            },
+            onScanning(scanning: boolean) {
+                setScanning(row.id, scanning);
             },
         };
         return new TaskRunner(row, {
@@ -270,6 +291,7 @@ export const useDownloadStore = defineStore("download", () => {
     async function remove(id: string): Promise<void> {
         runners.value.get(id)?.pause();
         runners.value.delete(id);
+        scanningIds.delete(id);
         clearLogs(id);
         await deleteTask(id);
         const idx = tasks.value.findIndex((t) => t.id === id);
@@ -313,6 +335,7 @@ export const useDownloadStore = defineStore("download", () => {
         withTimestampSuffix,
         getLogs,
         clearLogs,
+        isScanning,
         createFromSnapshot,
         start,
         pause,

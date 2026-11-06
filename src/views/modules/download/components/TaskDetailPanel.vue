@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Drawer,
   DrawerClose,
@@ -48,6 +49,8 @@ const props = defineProps<{
   task: DownloadTaskRow | null;
   /** 当前任务的内存日志（由 store 注入，任务无则为空数组） */
   logs?: LogEntry[];
+  /** 该任务是否正在扫描已下载瓦片（重启后首次启动耗时较长，UI 需显示 loading 并禁用开始按钮） */
+  scanning?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -296,8 +299,8 @@ async function openLogs() {
       <div class="flex shrink-0 items-center gap-2 border-t bg-muted/30 px-5 py-3">
         <!-- 未下载完成 -->
         <template v-if="!done">
-          <Button size="sm" :disabled="startDisabled" @click="emit('start', task.id)">
-            <Play />开始下载
+          <Button size="sm" :disabled="startDisabled || props.scanning" @click="emit('start', task.id)">
+            <Spinner v-if="props.scanning" /><Play v-else />{{ props.scanning ? "扫描中…" : "开始下载" }}
           </Button>
           <Button size="sm" variant="outline" :disabled="pauseDisabled" @click="emit('pause', task.id)">
             <Pause />暂停任务

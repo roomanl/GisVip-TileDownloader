@@ -249,16 +249,20 @@ export class TaskRunner {
     /** 组装瓦片 URL：替换 z/x/y、腾讯/360 的 m/n、天地图的 tk，最后轮换子域名 */
     private buildTileUrl(x: number, y: number, z: number): string {
         let url = this.row.tileUrl;
+        // 腾讯/360 瓦片服务按 TMS 自南向北编号行，URL 里的 {y} 与目录块号 {n} 都要取翻转行号 2^z-1-y，
+        // 与在线 TencentTileLayer（y=2^z-1-row、n=floor(y/16)）逐一保持一致；其余地图源沿用未翻转的通用 XYZ 行号。
+        // 注意：翻转只发生在 URL 生成，磁盘落盘仍用队列里的自北向南行号（见 downloadOne 与离线读取），二者互不影响。
+        let urlY = y;
         if (this.row.mapType === "tencent" || this.row.mapType === "360map") {
-            const flippedY = Math.pow(2, z) - 1 - y;
+            urlY = Math.pow(2, z) - 1 - y;
             const m = Math.floor(x / 16);
-            const n = Math.floor(flippedY / 16);
+            const n = Math.floor(urlY / 16);
             url = url.replace("{m}", String(m)).replace("{n}", String(n));
         }
         url = url
             .replace("{z}", String(z))
             .replace("{x}", String(x))
-            .replace("{y}", String(y));
+            .replace("{y}", String(urlY));
         if (this.row.mapType === "tdt") url = `${url}${this.opts.tiandituKey}`;
         let subs: (string | number)[] = [];
         try { subs = JSON.parse(this.row.subdomains || "[]"); } catch { subs = []; }

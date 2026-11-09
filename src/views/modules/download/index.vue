@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
+import { useRouter } from "vue-router";
 import TaskListPanel from "./components/TaskListPanel.vue";
 import TaskDetailPanel from "./components/TaskDetailPanel.vue";
 import { useDownloadStore } from "@/stores/download";
@@ -12,10 +13,17 @@ import { useDownloadStore } from "@/stores/download";
  * 菜单配置 bleed: true 使壳层内容区无内边距，本页 h-full 直接铺满可用高度。
  */
 const download = useDownloadStore();
+const router = useRouter();
 
 onMounted(() => {
   void download.init();
 });
+
+/** 离线预览：记下任务并跳转离线地图页加载本地瓦片 */
+function onPreview(id: string) {
+  download.preview(id);
+  void router.push({ name: "offline-map" });
+}
 
 const selectedTask = computed(
   () => download.tasks.find((t) => t.id === download.selectedId) ?? null,
@@ -51,7 +59,7 @@ function onSelect(id: string) {
       @start="download.start"
       @pause="download.pause"
       @open-folder="download.openFolder"
-      @preview="download.preview"
+      @preview="onPreview"
       @delete="download.remove"
     />
   </div>

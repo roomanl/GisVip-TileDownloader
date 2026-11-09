@@ -9,7 +9,8 @@ import OverviewMap from 'ol/control/OverviewMap';
 import { unByKey } from 'ol/Observable'
 import { getArea } from 'ol/sphere';
 import { getCenter } from 'ol/extent'
-import { addProjection, addCoordinateTransforms, toLonLat } from 'ol/proj';
+import { addProjection, addCoordinateTransforms, toLonLat, transformExtent } from 'ol/proj';
+import { createOfflineTileLayer } from '@/lib/map/download/offlineTileSource'
 import { useSettingsStore } from '@/stores/settings'
 import { gcj02ToMercator } from '@/lib/map/utils/TransformUtils'
 import { isTdt } from '@/lib/map/utils/Utils'
@@ -22,7 +23,9 @@ import type { Extent } from 'ol/extent'
 import type { EventsKey } from 'ol/events'
 import type { Polygon, MultiPolygon } from 'ol/geom'
 import type { MapLayer } from '@/config/layerList'
+import type { OfflineTileConfig } from '@/lib/map/download/offlineTileSource'
 import type { TileLayerLike } from '@/lib/map/types'
+import TileDebug from 'ol/source/TileDebug';
 
 /** 底图初始中心：北京（GCJ-02 经纬度转 Web 墨卡托） */
 const DEFAULT_CENTER = gcj02ToMercator([116.405285, 39.904989])
@@ -52,6 +55,7 @@ export default class OlMap {
     private baseMapLayer: TileLayerLike | null = null;
     private labelLayer: TileLayerLike | null = null;
     private graticuleLayer: Graticule | null = null;
+    private debugLayer: TileLayer | null = null;
     private scaleLine: ScaleLine | null = null;
     private overviewMap: OverviewMap | null = null;
     /** 层级变化监听句柄：由 onChangeZoom 登记，置空或销毁时移除 */
@@ -153,6 +157,19 @@ export default class OlMap {
             this.map.removeLayer(this.graticuleLayer)
     }
 
+    addDebugLayer() {
+        if (!this.debugLayer) {
+            this.debugLayer = new TileLayer({
+                source: new TileDebug()
+            });
+        }
+        this.map.addLayer(this.debugLayer);
+    }
+    removeDebugLayer() {
+        if (this.debugLayer)
+            this.map.removeLayer(this.debugLayer)
+    }
+
     /** 加载底图（含注记层与总览图）：切换地图源时调用（内部全同步，无需 async） */
     loadBaseMap(layer: MapLayer) {
         this.clearLayer()
@@ -213,6 +230,49 @@ export default class OlMap {
             this.map.removeLayer(this.labelLayer)
             this.labelLayer = null
         }
+    }
+
+    /**
+     * 加载离线底图：读取本地已下载瓦片（{basePath}/{z}/{x}/{y}.{format}）。
+     * 与 loadBaseMap 不同——不拼网络地址、不加注记层与总览图，仅供离线预览页使用。
+     * 网格类型由 config.layerType（任务表字段）决定，与在线图层同口径。
+     */
+    loadOfflineBaseMap(config: OfflineTileConfig) {
+        this.clearLayer()
+        this.baseMapLayer = createOfflineTileLayer(config)
+        this.map.getLayers().insertAt(0, this.baseMapLayer)
+        this.updateSize()
+    }
+
+    /**
+     * 设定视图可缩放区间（离线预览按下载层级收窄）：区间外本地无瓦片，
+     * 缩出去是空白、放大进来会残留上一级父瓦片，故先把上下限夹紧再交给视图。
+     * 仅改区间上下限，当前层级由调用方随后定位（setMin/MaxZoom 会即时夹紧现层级）。
+     */
+    setZoomLimits(minZoom: number, maxZoom: number) {
+        const view = this.getMapView()
+        const lo = Math.max(MIN_ZOOM, Math.min(minZoom, maxZoom))
+        const hi = Math.min(MAX_ZOOM, Math.max(minZoom, maxZoom))
+        view.setMinZoom(lo)
+        view.setMaxZoom(hi)
+    }
+
+    /**
+     * 定位到下载范围：extent 为 WGS84[minLng,minLat,maxLng,maxLat]。
+     * 传 zoom 时居中到范围中心并缩放到指定层级（离线页用最大下载级数-1，
+     * 保证展示瓦片满分辨率且四周留有余量）；不传时保持当前层级适配整个范围。
+     * 目标层级按视图当前区间夹取（离线页区间即下载层级）。
+     */
+    focusRegion(extent: number[], zoom?: number) {
+        if (extent.length !== 4 || extent.some((n) => !Number.isFinite(n))) return
+        const view = this.getMapView()
+        const viewExtent = transformExtent(extent, 'EPSG:4326', view.getProjection())
+        if (zoom === undefined) {
+            view.fit(viewExtent, { duration: 0 })
+            return
+        }
+        view.setCenter(getCenter(viewExtent))
+        view.setZoom(Math.max(view.getMinZoom(), Math.min(view.getMaxZoom(), zoom)))
     }
 
     /** 面几何面积（平方米） */

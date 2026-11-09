@@ -30,9 +30,22 @@ CREATE TABLE IF NOT EXISTS download_tasks (
   tileUrl      TEXT NOT NULL,
   subdomains   TEXT NOT NULL,
   mapType      TEXT NOT NULL,
+  layerType    TEXT NOT NULL DEFAULT 'tiles',
   successCount INTEGER NOT NULL DEFAULT 0,
   failCount    INTEGER NOT NULL DEFAULT 0
 )`;
+
+/**
+ * 旧库迁移：CREATE TABLE IF NOT EXISTS 不会给已存在的表补列。
+ * 用 PRAGMA 检查 layerType 是否存在，缺失则 ALTER 追加（带默认值，SQLite 会回填存量行），
+ * 离线预览按此列选瓦片网格；失败上抛交由 store.init 提示降级，不吞异常。
+ */
+async function ensureLayerTypeColumn(conn: Awaited<ReturnType<typeof initSharedDatabase>>): Promise<void> {
+    if (!conn) return;
+    const cols = await conn.select<{ name: string }[]>("PRAGMA table_info(download_tasks)");
+    if (cols.some((c) => c.name === "layerType")) return;
+    await conn.execute("ALTER TABLE download_tasks ADD COLUMN layerType TEXT NOT NULL DEFAULT 'tiles'");
+}
 
 /** 浏览器预览环境的内存兜底表 */
 const memoryRows = new Map<string, DownloadTaskRow>();
@@ -49,6 +62,7 @@ export async function initDatabase(): Promise<void> {
     const conn = await initSharedDatabase();
     if (!conn) return;
     await conn.execute(CREATE_TABLE_SQL);
+    await ensureLayerTypeColumn(conn);
     downloadReady = true;
 }
 
@@ -76,14 +90,14 @@ export async function insertTask(row: DownloadTaskRow): Promise<void> {
             id, name, status, kind, baseTaskId, createdAt,
             mapSource, region, area, levels, extent, projection, annotation,
             tileFormat, tileCount, outputPath,
-            tileUrl, subdomains, mapType,
+            tileUrl, subdomains, mapType, layerType,
             successCount, failCount
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
         [
             row.id, row.name, row.status, row.kind, row.baseTaskId, row.createdAt,
             row.mapSource, row.region, row.area, row.levels, row.extent, row.projection, row.annotation,
             row.tileFormat, row.tileCount, row.outputPath,
-            row.tileUrl, row.subdomains, row.mapType,
+            row.tileUrl, row.subdomains, row.mapType, row.layerType,
             row.successCount, row.failCount,
         ],
     );

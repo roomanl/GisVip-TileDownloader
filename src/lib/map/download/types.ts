@@ -76,6 +76,8 @@ export interface DownloadTaskRow {
     subdomains: string;
     /** 地图源类型（amap/bdmap/tdt/tencent/360map/GoogleMap/…） */
     mapType: string;
+    /** 图层类型（tiles/bdtiles/tencenttiles），离线预览按此选择瓦片网格读盘 */
+    layerType: string;
 
     // ===== 运行时 =====
     /** 已成功瓦片数 */

@@ -17,6 +17,7 @@ import {
     KeyRound,
     ListChecks,
     Map,
+    MapPinned,
     Settings,
     SlidersHorizontal,
 } from "lucide-vue-next";
@@ -86,6 +87,15 @@ export const menuConfig: MenuConfig = {
             icon: ListChecks,
             route: "/download",
             component: () => import("@/views/modules/download/index.vue"),
+            bleed: true,
+        }, {
+            // 离线地图：独立一级模块 → 2 栏布局（左下载成功列表 / 右离线地图）
+            kind: "page",
+            id: "offline-map",
+            title: "离线地图",
+            icon: MapPinned,
+            route: "/offline-map",
+            component: () => import("@/views/modules/offline/index.vue"),
             bleed: true,
         },
     ],

@@ -49,6 +49,11 @@ export const useDownloadStore = defineStore("download", () => {
     const tasks = ref<DownloadTaskRow[]>([]);
     const ready = ref(false);
     const selectedId = ref<string | null>(null);
+    /**
+     * 离线预览目标任务 id（内存态）：下载管理页「离线预览」写入，离线地图页读取并加载。
+     * 作为离线页左侧列表的选中项单一数据源，跨页保留。
+     */
+    const previewTaskId = ref<string | null>(null);
     /** runner 实例集合：不用响应式，只以 id 索引，避免 Vue 深度跟踪类内部字段 */
     const runners = shallowRef(new Map<string, TaskRunner>());
     /**
@@ -126,6 +131,7 @@ export const useDownloadStore = defineStore("download", () => {
             tileUrl: layer.url,
             subdomains: JSON.stringify(layer.subdomain ?? []),
             mapType: layer.mapType ?? "",
+            layerType: layer.layerType ?? "tiles",
             successCount: 0,
             failCount: 0,
         };
@@ -384,17 +390,22 @@ export const useDownloadStore = defineStore("download", () => {
         }
     }
 
-    /** 离线预览：占位（后续接入地图页读取本地瓦片） */
+    /**
+     * 离线预览：记下目标任务供离线地图页加载，页面跳转由调用方（下载管理页）执行。
+     * 仅已完成任务可预览；同步选中项，保证离线页左侧列表高亮一致。
+     */
     function preview(id: string): void {
         const row = findRow(id);
         if (!row) return;
-        toast.info(`离线预览「${row.name}」开发中`);
+        previewTaskId.value = id;
+        selectedId.value = id;
     }
 
     return {
         tasks,
         ready,
         selectedId,
+        previewTaskId,
         init,
         composeBaseName,
         isNameTaken,

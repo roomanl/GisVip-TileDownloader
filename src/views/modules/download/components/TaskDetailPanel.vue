@@ -91,7 +91,8 @@ const commonFields = computed(() => {
     { label: "下载面积", value: t.area || "—", icon: Ruler },
     { label: "下载层级", value: t.levels, icon: ZoomIn },
     { label: "源坐标系", value: t.projection, icon: Globe },
-    { label: "瓦片注记", value: t.annotation, icon: Tags },
+    // { label: "瓦片注记", value: t.annotation, icon: Tags },
+    { label: "坐标范围", value: t.extent, icon: Crosshair },
     { label: "瓦片格式", value: t.tileFormat.toUpperCase(), icon: FileImage },
     { label: "瓦片数量", value: t.tileCount.toLocaleString(), icon: Hash },
   ];
@@ -102,7 +103,6 @@ const wideFields = computed(() => {
   const t = props.task;
   if (!t) return [];
   return [
-    { label: "坐标范围", value: t.extent, icon: Crosshair },
     { label: "下载路径", value: t.outputPath, icon: HardDrive },
   ];
 });
